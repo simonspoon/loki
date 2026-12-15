@@ -11,6 +11,17 @@ description = "Windows implementation of Loki desktop automation"
 [target.'cfg(windows)'.dependencies]
 loki-core = { path = "../loki-core" }
 # Full `windows` crate: UI Automation (COM) arrives in a later subtask.
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 async-trait = "0.1"
+tokio = { workspace = true }
 tracing = { workspace = true }

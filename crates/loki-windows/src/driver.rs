@@ -2,6 +2,11 @@ use async_trait::async_trait;
 use loki_core::element::{AXElement, AppInfo, MenuItemState, WindowInfo, WindowRef};
 use loki_core::query::{ElementQuery, WindowFilter};
 use loki_core::{DesktopDriver, LokiError, LokiResult};
+use tokio::time::{sleep, Duration, Instant};
+use tracing::debug;
+
+use crate::app::{self, Target};
+use crate::window;
 
 /// Windows desktop driver. Every method is a stub until its subtask lands.
 #[derive(Debug, Default)]
@@ -21,29 +26,54 @@ fn unimplemented_on_windows<T>(what: &str) -> LokiResult<T> {
 
 #[async_trait]
 impl DesktopDriver for WindowsDriver {
-    async fn list_windows(&self, _filter: &WindowFilter) -> LokiResult<Vec<WindowInfo>> {
-        unimplemented_on_windows("list_windows")
+    async fn list_windows(&self, filter: &WindowFilter) -> LokiResult<Vec<WindowInfo>> {
+        // Same shared predicate as the macOS driver (see WindowFilter::matches).
+        Ok(window::list_all_windows()
+            .into_iter()
+            .filter(|w| filter.matches(w))
+            .collect())
     }
 
-    async fn find_window(&self, _filter: &WindowFilter) -> LokiResult<Option<WindowInfo>> {
-        unimplemented_on_windows("find_window")
+    async fn find_window(&self, filter: &WindowFilter) -> LokiResult<Option<WindowInfo>> {
+        Ok(self.list_windows(filter).await?.into_iter().next())
     }
 
-    async fn launch_app(
-        &self,
-        _target: &str,
-        _args: &[String],
-        _wait: bool,
-    ) -> LokiResult<AppInfo> {
-        unimplemented_on_windows("launch_app")
+    async fn launch_app(&self, target: &str, args: &[String], wait: bool) -> LokiResult<AppInfo> {
+        let app_target = Target::parse(target);
+        let spawned = app::launch_app(&app_target, args)?;
+        // Prefer the process we just started; it may not be the first match
+        // when other instances are already running.
+        let lookup = |t: &Target| match spawned {
+            Some(pid) => app::get_app_info(&Target::Pid(pid)).or_else(|_| app::get_app_info(t)),
+            None => app::get_app_info(t),
+        };
+
+        if wait {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut delay = Duration::from_millis(50);
+            let max_delay = Duration::from_millis(500);
+            loop {
+                if let Ok(info) = lookup(&app_target) {
+                    return Ok(info);
+                }
+                if Instant::now() >= deadline {
+                    return Err(LokiError::Timeout(10_000));
+                }
+                sleep(delay).await;
+                delay = (delay * 2).min(max_delay);
+            }
+        } else {
+            sleep(Duration::from_millis(200)).await;
+            lookup(&app_target)
+        }
     }
 
-    async fn kill_app(&self, _target: &str, _force: bool) -> LokiResult<()> {
-        unimplemented_on_windows("kill_app")
+    async fn kill_app(&self, target: &str, force: bool) -> LokiResult<()> {
+        app::kill_app(&Target::parse(target), force)
     }
 
-    async fn app_info(&self, _target: &str) -> LokiResult<AppInfo> {
-        unimplemented_on_windows("app_info")
+    async fn app_info(&self, target: &str) -> LokiResult<AppInfo> {
+        app::get_app_info(&Target::parse(target))
     }
 
     async fn get_tree(
@@ -141,21 +171,51 @@ impl DesktopDriver for WindowsDriver {
         unimplemented_on_windows("wait_gone")
     }
 
-    async fn wait_window(
-        &self,
-        _filter: &WindowFilter,
-        _timeout_ms: u64,
-    ) -> LokiResult<WindowInfo> {
-        unimplemented_on_windows("wait_window")
+    async fn wait_window(&self, filter: &WindowFilter, timeout_ms: u64) -> LokiResult<WindowInfo> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut delay = Duration::from_millis(50);
+        let max_delay = Duration::from_millis(500);
+
+        loop {
+            if let Some(win) = self.find_window(filter).await? {
+                debug!(window_id = win.window_id, "window appeared");
+                return Ok(win);
+            }
+            if Instant::now() >= deadline {
+                return Err(LokiError::Timeout(timeout_ms));
+            }
+            sleep(delay).await;
+            delay = (delay * 2).min(max_delay);
+        }
     }
 
     async fn wait_title(
         &self,
-        _window: &WindowRef,
-        _pattern: &str,
-        _timeout_ms: u64,
+        window: &WindowRef,
+        pattern: &str,
+        timeout_ms: u64,
     ) -> LokiResult<WindowInfo> {
-        unimplemented_on_windows("wait_title")
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut delay = Duration::from_millis(50);
+        let max_delay = Duration::from_millis(500);
+        let pattern = loki_core::query::auto_wrap_pattern(pattern);
+
+        loop {
+            if let Some(info) = window::list_all_windows()
+                .into_iter()
+                .find(|w| w.window_id == window.window_id)
+            {
+                if loki_core::query::glob_matches(&pattern, &info.title) {
+                    debug!(pattern, title = %info.title, "title matched");
+                    return Ok(info);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(LokiError::Timeout(timeout_ms));
+            }
+            sleep(delay).await;
+            delay = (delay * 2).min(max_delay);
+        }
     }
 
     fn has_accessibility_permission(&self) -> bool {
