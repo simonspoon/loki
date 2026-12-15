@@ -680,8 +680,18 @@ fi
 
 ## Windows
 
-The same commands run on Windows 10+ (built from `loki-windows`; no release
-artifacts or installer yet — see the README). Differences from macOS:
+The same commands run on Windows 10+ (built from `loki-windows`). Install from
+PowerShell — `loki.exe` goes to `%LOCALAPPDATA%\Programs\loki` and onto the user
+`PATH`, no admin needed; re-run to upgrade:
+
+```powershell
+irm https://raw.githubusercontent.com/simonspoon/loki/main/scripts/install.ps1 | iex
+
+# pin a version (with or without the leading "v")
+$env:LOKI_VERSION = 'v0.6.0'; irm https://raw.githubusercontent.com/simonspoon/loki/main/scripts/install.ps1 | iex
+```
+
+Differences from macOS:
 
 **Session.** loki must run in the interactive desktop session. A process
 started over plain SSH runs in session 0 with no desktop: `windows` is empty

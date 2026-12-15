@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`scripts/install.ps1`: one-line Windows installer.** `irm https://raw.githubusercontent.com/simonspoon/loki/main/scripts/install.ps1 | iex` downloads `loki-windows-amd64.zip` from the latest release, installs `loki.exe` to `%LOCALAPPDATA%\Programs\loki` (re-running upgrades in place), and adds that folder to the user `PATH` once. No admin needed; works on Windows PowerShell 5.1. Pin a release with `$env:LOKI_VERSION = 'v0.6.0'` (the `v` is optional).
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

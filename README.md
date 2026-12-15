@@ -127,7 +127,19 @@ Default timeout is 5000ms, override with `--timeout` or `LOKI_TIMEOUT`.
 
 ## Windows support
 
-Windows 10+ is supported through the `loki-windows` backend (Win32, UI Automation, SendInput, GDI). Download `loki-windows-amd64.zip` from the [latest release](https://github.com/simonspoon/loki/releases/latest), extract it, and put `loki.exe` on your `PATH`. There is no installer. To build from source on a Mac instead, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+Windows 10+ is supported through the `loki-windows` backend (Win32, UI Automation, SendInput, GDI). Install from PowerShell (Windows PowerShell 5.1 or 7; no admin needed):
+
+```powershell
+irm https://raw.githubusercontent.com/simonspoon/loki/main/scripts/install.ps1 | iex
+```
+
+This installs `loki.exe` to `%LOCALAPPDATA%\Programs\loki` and adds it to your user `PATH`; re-run it to upgrade. Pin a version with `LOKI_VERSION`:
+
+```powershell
+$env:LOKI_VERSION = 'v0.6.0'; irm https://raw.githubusercontent.com/simonspoon/loki/main/scripts/install.ps1 | iex
+```
+
+Or download `loki-windows-amd64.zip` from the [latest release](https://github.com/simonspoon/loki/releases/latest), extract it, and put `loki.exe` on your `PATH`. To build from source on a Mac instead, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```
 cargo xwin build -p loki-cli --target x86_64-pc-windows-msvc
