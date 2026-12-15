@@ -2,16 +2,17 @@
 
 ## Crate structure
 
-Loki is a Rust workspace with three crates:
+Loki is a Rust workspace with four crates:
 
 ```
 crates/
   loki-core/    Platform-agnostic types, traits, and output formatting
   loki-macos/   macOS implementation using Accessibility API + Core Graphics
+  loki-windows/ Windows implementation using Win32 + UI Automation + SendInput + GDI
   loki-cli/     CLI binary (clap) — wires commands to the driver
 ```
 
-Dependencies flow one way: `loki-cli -> loki-macos -> loki-core`.
+Dependencies flow one way: `loki-cli -> loki-macos | loki-windows -> loki-core`.
 
 ### loki-core
 
@@ -51,20 +52,41 @@ Modules map to capability areas:
 | `screenshot.rs` | CGWindowListCreateImage screenshot capture |
 | `permission.rs` | AXIsProcessTrusted checks and prompts |
 
+### loki-windows
+
+Implements `DesktopDriver` via the Windows driver. Uses:
+
+- **Win32** for window listing (EnumWindows, DWM extended frame bounds), app launch/kill, and foreground activation
+- **UI Automation** for the element tree, queries, pattern-based `click-element`, and menus
+- **SendInput** for mouse, wheel, and keyboard input
+- **GDI** (PrintWindow / BitBlt) for screenshots
+
+UIA control types are mapped to macOS-style AX roles so `--role` queries behave
+the same on both platforms. The process is per-monitor DPI-aware, so all
+coordinates are physical pixels.
+
 ### loki-cli
 
-Thin CLI layer. Parses commands with clap, creates a `MacOSDriver`, dispatches
+Thin CLI layer. Parses commands with clap, creates the platform driver (`MacOSDriver` or the Windows driver), dispatches
 to the appropriate trait method, and formats output. No business logic lives here.
 
 ## Platform abstraction
 
-The `DesktopDriver` trait is the extension point. To add Linux support, you would:
+The `DesktopDriver` trait is the extension point. To add another platform such as Linux, you would:
 
 1. Create `crates/loki-linux/` implementing `DesktopDriver` (likely via AT-SPI2 + XDG)
 2. Add a feature flag or compile-time cfg to `loki-cli` to select the backend
 3. Core types and output formatting remain shared
 
-This is not yet implemented — current releases are macOS-only.
+## Windows support
+
+`loki-windows` is implemented. `loki-cli` selects the backend by `target_os`:
+the platform crates are cfg-gated target dependencies and `mod platform` in
+`main.rs` re-exports the right driver. Core types and output formatting are
+shared. Cross-build from a Mac with
+`cargo xwin build -p loki-cli --target x86_64-pc-windows-msvc`. No Windows
+release artifacts or installer exist yet. Linux is still not implemented; the
+steps above apply.
 
 ## Async design
 

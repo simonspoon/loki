@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Windows support** via the new `loki-windows` crate (Win32, UI Automation, SendInput, GDI); `loki-cli` picks the backend by `target_os`. Build from a Mac with `cargo xwin build -p loki-cli --target x86_64-pc-windows-msvc`. No Windows release artifacts yet. Differences from macOS are in `docs/usage.md`.
+
 ## [0.5.0] - 2026-07-25
 
 ### Added

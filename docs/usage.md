@@ -677,3 +677,79 @@ else
   echo "FAIL: expected exactly 'Dark', got '$MARKED'"
 fi
 ```
+
+## Windows
+
+The same commands run on Windows 10+ (built from `loki-windows`; no release
+artifacts or installer yet — see the README). Differences from macOS:
+
+**Session.** loki must run in the interactive desktop session. A process
+started over plain SSH runs in session 0 with no desktop: `windows` is empty
+and `screenshot` fails. Start it from a scheduled task with `/it /ru <user>`.
+A disconnected or locked RDP session behaves like a locked screen.
+
+**Permissions.** There is no accessibility permission. `check-permission` and
+`request-permission` report granted. SendInput cannot reach windows of an
+elevated (higher-integrity) app.
+
+**Windows.** The window id is the HWND (decimal). `frame` is the DWM extended
+frame in physical pixels (loki is per-monitor DPI-aware, so this is the same
+space `click`, `drag` and `wheel` use). `is_on_screen` means visible, not
+DWM-cloaked, and not minimized. Windows has many hidden helper windows: titled
+invisible ones are listed with `is_on_screen` false, `--all` adds untitled ones,
+and zero-size windows are skipped.
+
+**App targets.** Digits are a pid; a target containing `\`, `/` or `:` matches
+the full image path; anything else matches the exe name, with or without
+`.exe`, case-insensitively. `bundle_id` is the exe file name (`notepad.exe`) and
+`--bundle-id notepad.exe` filters on it; `name` is the exe name without `.exe`.
+`launch` spawns the exe (PATH lookup) and falls back to
+`cmd /C start "" <target>`; launching by pid is rejected. `kill` posts
+`WM_CLOSE` (like SIGTERM — the app may prompt to save); `--force` calls
+`TerminateProcess`.
+
+**Roles.** UIA control types map to AX roles so `--role` works unchanged:
+Edit → `AXTextField`, Document → `AXTextArea`, Hyperlink → `AXLink`,
+Pane/Group/Header → `AXGroup`, Button → `AXButton`, MenuItem → `AXMenuItem`,
+unknown or custom → `AXUnknown`. The original UIA control type is in `subrole`.
+`title` is Name, `identifier` is AutomationId, `description` is HelpText, and
+`value` is the Value pattern or the Toggle state (`"0"`/`"1"`/`"2"`). UIA
+bounding rects can differ slightly from the `windows` frame. Without
+`--max-depth`, tree walks stop at 20,000 nodes and depth 64; `wait-for` and
+`wait-gone` stop a walk at their `--timeout` deadline.
+
+**click-element** uses UIA patterns, not the mouse, trying in order: Invoke,
+Toggle, SelectionItem, ExpandCollapse, the LegacyIAccessible default action,
+then SetFocus for text inputs. Otherwise it fails with `no UIA action`.
+
+**Menus.** The menu bar is found among the pid's windows. Matching ignores
+case, `&`, a trailing `…` or `...`, and `\tShortcut` text; `menu-state` closes
+menus afterwards. Checked state comes from Toggle or LegacyIAccessible
+`STATE_SYSTEM_CHECKED`. As on macOS, text output does not print the mark on the
+named item itself; use `-f json` (`marked`, `mark`) or `menu-state` of the
+parent menu.
+
+**Keys.** `cmd`/`command` maps to Ctrl, so `cmd+s` is the platform equivalent
+of Save. `super`/`win`/`windows` is the Windows key; `ctrl`/`control`,
+`alt`/`option`/`opt` and `shift` work as expected. Named keys: `return`/`enter`,
+`tab`, `space`, `delete`/`backspace` (Backspace), `forwarddelete`/`del`,
+`escape`/`esc`, arrows, `home`, `end`, `pageup`, `pagedown`, `insert`,
+`f1`–`f24`. Single characters go through VkKeyScanW (shifted characters such as
+`?` press shift).
+
+**Type.** `type` sends UTF-16 with `KEYEVENTF_UNICODE`, so it is
+layout-independent. Newlines (`\n`, `\r\n`, `\r`) press Enter and `\t` presses Tab.
+
+**Mouse and wheel.** `click`, `drag` and `wheel` use SetCursorPos in physical
+screen pixels, then button events. For `wheel`, positive `dy` scrolls down, one
+notch is about 40 px, and `dx` is the horizontal wheel.
+
+**Foreground.** With `--pid`, `--bundle-id` or `--window`, the app is brought
+to the foreground first (SetForegroundWindow, with an AttachThreadInput
+fallback); the command fails if it cannot be.
+
+**Screenshots.** A window shot uses PrintWindow (`PW_RENDERFULLCONTENT`) with a
+BitBlt fallback, cropped to the window frame. It works on occluded windows and
+errors on minimized ones. `--screen` captures the whole virtual desktop (all
+monitors) and wins over `--window`, as on macOS. Output is an RGB PNG with no
+alpha.

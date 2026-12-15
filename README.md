@@ -6,7 +6,7 @@
 
 Desktop app QA automation for agents. Launch apps, inspect accessibility trees, click elements, type text, take screenshots — all from the command line.
 
-macOS-first. Built for CI/CD pipelines and agent workflows where you need to verify a desktop app actually works, not just that it compiles.
+macOS-first, with Windows support. Built for CI/CD pipelines and agent workflows where you need to verify a desktop app actually works, not just that it compiles.
 
 ## Install
 
@@ -125,10 +125,20 @@ All commands support `--format json` for structured output. Use `LOKI_FORMAT=jso
 
 Default timeout is 5000ms, override with `--timeout` or `LOKI_TIMEOUT`.
 
+## Windows support
+
+Windows 10+ is supported through the `loki-windows` backend (Win32, UI Automation, SendInput, GDI). There are no Windows release artifacts or installer yet; build from source on a Mac with [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+
+```
+cargo xwin build -p loki-cli --target x86_64-pc-windows-msvc
+```
+
+Run it in the interactive desktop session (not a plain SSH session). Differences from macOS are listed in [docs/usage.md](docs/usage.md#windows).
+
 ## Requirements
 
-- macOS (uses Accessibility API and Core Graphics)
-- Accessibility permission must be granted to the terminal or binary
+- macOS (uses Accessibility API and Core Graphics); Accessibility permission must be granted to the terminal or binary
+- or Windows 10+ (uses UI Automation and Win32); no permission needed
 
 ## License
 
