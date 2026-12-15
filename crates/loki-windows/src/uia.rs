@@ -33,6 +33,9 @@ const MAX_DEPTH: usize = 64;
 struct Budget {
     nodes: std::cell::Cell<usize>,
     deadline: Option<Instant>,
+    /// Set when the node cap, the implicit depth cap or the deadline stopped a
+    /// descent, i.e. the tree is partial and absence of an element proves nothing.
+    truncated: std::cell::Cell<bool>,
 }
 
 impl Budget {
@@ -40,11 +43,17 @@ impl Budget {
         Self {
             nodes: std::cell::Cell::new(0),
             deadline,
+            truncated: std::cell::Cell::new(false),
         }
     }
 
     fn exhausted(&self) -> bool {
-        self.nodes.get() >= MAX_NODES || self.deadline.is_some_and(|d| Instant::now() >= d)
+        let out =
+            self.nodes.get() >= MAX_NODES || self.deadline.is_some_and(|d| Instant::now() >= d);
+        if out {
+            self.truncated.set(true);
+        }
+        out
     }
 }
 
@@ -174,7 +183,14 @@ impl Uia {
     ) -> AXElement {
         budget.nodes.set(budget.nodes.get() + 1);
         let mut node = read_element(el, path.clone());
-        if max_depth.is_some_and(|d| depth >= d) || depth >= MAX_DEPTH || budget.exhausted() {
+        if max_depth.is_some_and(|d| depth >= d) {
+            return node;
+        }
+        if depth >= MAX_DEPTH {
+            budget.truncated.set(true);
+            return node;
+        }
+        if budget.exhausted() {
             return node;
         }
         for (i, c) in self.children(el).iter().enumerate() {
@@ -332,24 +348,37 @@ pub async fn get_tree_until(
     max_depth: Option<usize>,
     deadline: Option<Instant>,
 ) -> LokiResult<AXElement> {
+    Ok(get_tree_flagged(window_id, max_depth, deadline).await?.0)
+}
+
+/// `get_tree_until` plus whether the walk was cut short by a cap or the deadline.
+async fn get_tree_flagged(
+    window_id: u32,
+    max_depth: Option<usize>,
+    deadline: Option<Instant>,
+) -> LokiResult<(AXElement, bool)> {
     run_blocking(move |u| {
         let root = u.window_element(window_id)?;
-        Ok(u.walk(&root, max_depth, 0, vec![], &Budget::new(deadline)))
+        let budget = Budget::new(deadline);
+        let tree = u.walk(&root, max_depth, 0, vec![], &budget);
+        Ok((tree, budget.truncated.get()))
     })
     .await
 }
 
 pub async fn find_elements(window_id: u32, query: &ElementQuery) -> LokiResult<Vec<AXElement>> {
-    find_elements_until(window_id, query, None).await
+    Ok(find_elements_until(window_id, query, None).await?.0)
 }
 
+/// Matches plus a flag that is true when the walk was truncated (node cap,
+/// depth cap or deadline), so an empty result is not proof of absence.
 pub async fn find_elements_until(
     window_id: u32,
     query: &ElementQuery,
     deadline: Option<Instant>,
-) -> LokiResult<Vec<AXElement>> {
-    let tree = get_tree_until(window_id, query.max_depth, deadline).await?;
-    Ok(search_tree(&tree, query))
+) -> LokiResult<(Vec<AXElement>, bool)> {
+    let (tree, truncated) = get_tree_flagged(window_id, query.max_depth, deadline).await?;
+    Ok((search_tree(&tree, query), truncated))
 }
 
 /// Activate an element without synthesising mouse input: Invoke, Toggle,
@@ -413,14 +442,20 @@ pub async fn click_element(window_id: u32, query: &ElementQuery) -> LokiResult<A
     let query = query.clone();
     run_blocking(move |u| {
         let root = u.window_element(window_id)?;
-        let tree = u.walk(&root, query.max_depth, 0, vec![], &Budget::new(None));
+        let budget = Budget::new(None);
+        let tree = u.walk(&root, query.max_depth, 0, vec![], &budget);
         let matches = search_tree(&tree, &query);
         let target = match pick_click_target(&matches) {
             ClickTarget::One(el) => el.clone(),
             ClickTarget::None => {
+                let note = if budget.truncated.get() {
+                    " (the tree walk was truncated by the node or depth cap)"
+                } else {
+                    ""
+                };
                 return Err(LokiError::ElementNotFound(format!(
-                    "no element matching query in window {window_id}"
-                )))
+                    "no element matching query in window {window_id}{note}"
+                )));
             }
             ClickTarget::Ambiguous(c) => {
                 let listed: Vec<AXElement> = c.into_iter().cloned().collect();

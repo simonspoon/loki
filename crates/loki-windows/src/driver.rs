@@ -198,7 +198,7 @@ impl DesktopDriver for WindowsDriver {
         let max_delay = Duration::from_millis(500);
 
         loop {
-            if let Ok(elements) =
+            if let Ok((elements, _)) =
                 uia::find_elements_until(window.window_id, query, Some(deadline.into_std())).await
             {
                 if let Some(el) = elements.into_iter().next() {
@@ -227,7 +227,8 @@ impl DesktopDriver for WindowsDriver {
         loop {
             match uia::find_elements_until(window.window_id, query, Some(deadline.into_std())).await
             {
-                Ok(elements) if elements.is_empty() => {
+                // A truncated walk may have missed the element: keep polling.
+                Ok((elements, false)) if elements.is_empty() => {
                     debug!(role = ?query.role, title = ?query.title, "element gone");
                     return Ok(());
                 }
