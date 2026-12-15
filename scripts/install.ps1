@@ -59,18 +59,37 @@ function Install-Loki {
     }
 
     # User PATH, only if missing (idempotent).
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $entries = @()
-    if ($userPath) { $entries = $userPath.Split(';') | Where-Object { $_ } }
+    # Read/write the raw registry value: the [Environment] API expands %VARS% and
+    # writes back REG_SZ, which would clobber unexpanded entries and the value kind.
     $trimmed = $installDir.TrimEnd('\')
     $onUserPath = $false
-    foreach ($e in $entries) {
-        if ($e.TrimEnd('\') -ieq $trimmed) { $onUserPath = $true }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        foreach ($e in ($raw.Split(';') | Where-Object { $_ })) {
+            $expanded = [Environment]::ExpandEnvironmentVariables($e)
+            if (($e.TrimEnd('\') -ieq $trimmed) -or ($expanded.TrimEnd('\') -ieq $trimmed)) { $onUserPath = $true }
+        }
+        if (-not $onUserPath) {
+            if ($raw -and -not $raw.EndsWith(';')) { $raw = "$raw;" }
+            $newPath = "$raw$installDir"
+            $key.SetValue('Path', $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+            Write-Host "Added $installDir to your user PATH."
+        }
+    } finally {
+        $key.Close()
     }
     if (-not $onUserPath) {
-        $newPath = (@($entries) + $installDir) -join ';'
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-        Write-Host "Added $installDir to your user PATH."
+        # A direct registry write does not notify Explorer; broadcast WM_SETTINGCHANGE.
+        try {
+            if (-not ('LokiInstall.NativeMethods' -as [type])) {
+                Add-Type -Namespace LokiInstall -Name NativeMethods -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);'
+            }
+            $res = [UIntPtr]::Zero
+            [void][LokiInstall.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 0x2, 5000, [ref]$res)
+        } catch {
+            Write-Host "Note: could not broadcast the environment change: $($_.Exception.Message)"
+        }
     }
 
     # Current session.
