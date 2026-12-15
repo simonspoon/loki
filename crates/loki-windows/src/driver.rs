@@ -6,9 +6,9 @@ use tokio::time::{sleep, Duration, Instant};
 use tracing::debug;
 
 use crate::app::{self, Target};
-use crate::{uia, window};
+use crate::{input, screenshot, uia, window};
 
-/// Windows desktop driver. Input and screenshot methods are stubs until their subtasks land.
+/// Windows desktop driver.
 #[derive(Debug, Default)]
 pub struct WindowsDriver;
 
@@ -18,10 +18,12 @@ impl WindowsDriver {
     }
 }
 
-fn unimplemented_on_windows<T>(what: &str) -> LokiResult<T> {
-    Err(LokiError::Platform(format!(
-        "{what} is not implemented on Windows yet"
-    )))
+/// Activate the target app first when a pid is given (raw input does not).
+fn activate(pid: Option<i32>) -> LokiResult<()> {
+    match pid {
+        Some(p) => input::activate_app(p as u32),
+        None => Ok(()),
+    }
 }
 
 #[async_trait]
@@ -94,35 +96,44 @@ impl DesktopDriver for WindowsDriver {
 
     async fn click(
         &self,
-        _x: f64,
-        _y: f64,
-        _double: bool,
-        _right: bool,
-        _pid: Option<i32>,
+        x: f64,
+        y: f64,
+        double: bool,
+        right: bool,
+        pid: Option<i32>,
     ) -> LokiResult<()> {
-        unimplemented_on_windows("click")
+        activate(pid)?;
+        if double {
+            input::double_click_at(x, y)
+        } else if right {
+            input::right_click_at(x, y)
+        } else {
+            input::click_at(x, y)
+        }
     }
 
     async fn drag(
         &self,
-        _from: (f64, f64),
-        _to: (f64, f64),
-        _steps: usize,
-        _delay_ms: u64,
-        _pid: Option<i32>,
+        from: (f64, f64),
+        to: (f64, f64),
+        steps: usize,
+        delay_ms: u64,
+        pid: Option<i32>,
     ) -> LokiResult<()> {
-        unimplemented_on_windows("drag")
+        activate(pid)?;
+        input::drag_from_to(from.0, from.1, to.0, to.1, steps, delay_ms)
     }
 
     async fn wheel(
         &self,
-        _at: (f64, f64),
-        _delta: (i32, i32),
-        _steps: usize,
-        _delay_ms: u64,
-        _pid: Option<i32>,
+        at: (f64, f64),
+        delta: (i32, i32),
+        steps: usize,
+        delay_ms: u64,
+        pid: Option<i32>,
     ) -> LokiResult<()> {
-        unimplemented_on_windows("wheel")
+        activate(pid)?;
+        input::scroll_at(at.0, at.1, delta.0, delta.1, steps, delay_ms)
     }
 
     async fn click_element(
@@ -133,12 +144,14 @@ impl DesktopDriver for WindowsDriver {
         uia::click_element(window.window_id, query).await
     }
 
-    async fn type_text(&self, _text: &str, _pid: Option<i32>) -> LokiResult<()> {
-        unimplemented_on_windows("type_text")
+    async fn type_text(&self, text: &str, pid: Option<i32>) -> LokiResult<()> {
+        activate(pid)?;
+        input::type_text(text, pid)
     }
 
-    async fn key_press(&self, _combo: &str, _pid: Option<i32>) -> LokiResult<()> {
-        unimplemented_on_windows("key_press")
+    async fn key_press(&self, combo: &str, pid: Option<i32>) -> LokiResult<()> {
+        activate(pid)?;
+        input::send_key_combo(combo, pid)
     }
 
     async fn press_menu(&self, pid: i32, path: &[String]) -> LokiResult<AXElement> {
@@ -149,8 +162,14 @@ impl DesktopDriver for WindowsDriver {
         uia::menu_state(pid as u32, path.to_vec()).await
     }
 
-    async fn screenshot(&self, _window_id: Option<u32>, _screen: bool) -> LokiResult<Vec<u8>> {
-        unimplemented_on_windows("screenshot")
+    async fn screenshot(&self, window_id: Option<u32>, screen: bool) -> LokiResult<Vec<u8>> {
+        match (window_id, screen) {
+            (_, true) => screenshot::capture_screen(),
+            (Some(id), false) => screenshot::capture_window(id),
+            (None, false) => Err(LokiError::ScreenshotFailed(
+                "specify --window <ID> or --screen".into(),
+            )),
+        }
     }
 
     async fn wait_for(

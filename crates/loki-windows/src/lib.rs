@@ -7,6 +7,7 @@
 pub mod app;
 mod driver;
 pub mod input;
+mod screenshot;
 mod uia;
 mod window;
 
