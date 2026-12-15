@@ -6,9 +6,9 @@ use tokio::time::{sleep, Duration, Instant};
 use tracing::debug;
 
 use crate::app::{self, Target};
-use crate::window;
+use crate::{uia, window};
 
-/// Windows desktop driver. Every method is a stub until its subtask lands.
+/// Windows desktop driver. Input and screenshot methods are stubs until their subtasks land.
 #[derive(Debug, Default)]
 pub struct WindowsDriver;
 
@@ -78,18 +78,18 @@ impl DesktopDriver for WindowsDriver {
 
     async fn get_tree(
         &self,
-        _window: &WindowRef,
-        _max_depth: Option<usize>,
+        window: &WindowRef,
+        max_depth: Option<usize>,
     ) -> LokiResult<AXElement> {
-        unimplemented_on_windows("get_tree")
+        uia::get_tree(window.window_id, max_depth).await
     }
 
     async fn find_elements(
         &self,
-        _window: &WindowRef,
-        _query: &ElementQuery,
+        window: &WindowRef,
+        query: &ElementQuery,
     ) -> LokiResult<Vec<AXElement>> {
-        unimplemented_on_windows("find_elements")
+        uia::find_elements(window.window_id, query).await
     }
 
     async fn click(
@@ -127,10 +127,10 @@ impl DesktopDriver for WindowsDriver {
 
     async fn click_element(
         &self,
-        _window: &WindowRef,
-        _query: &ElementQuery,
+        window: &WindowRef,
+        query: &ElementQuery,
     ) -> LokiResult<AXElement> {
-        unimplemented_on_windows("click_element")
+        uia::click_element(window.window_id, query).await
     }
 
     async fn type_text(&self, _text: &str, _pid: Option<i32>) -> LokiResult<()> {
@@ -141,12 +141,12 @@ impl DesktopDriver for WindowsDriver {
         unimplemented_on_windows("key_press")
     }
 
-    async fn press_menu(&self, _pid: i32, _path: &[String]) -> LokiResult<AXElement> {
-        unimplemented_on_windows("press_menu")
+    async fn press_menu(&self, pid: i32, path: &[String]) -> LokiResult<AXElement> {
+        uia::press_menu(pid as u32, path.to_vec()).await
     }
 
-    async fn menu_state(&self, _pid: i32, _path: &[String]) -> LokiResult<MenuItemState> {
-        unimplemented_on_windows("menu_state")
+    async fn menu_state(&self, pid: i32, path: &[String]) -> LokiResult<MenuItemState> {
+        uia::menu_state(pid as u32, path.to_vec()).await
     }
 
     async fn screenshot(&self, _window_id: Option<u32>, _screen: bool) -> LokiResult<Vec<u8>> {
@@ -155,20 +155,54 @@ impl DesktopDriver for WindowsDriver {
 
     async fn wait_for(
         &self,
-        _window: &WindowRef,
-        _query: &ElementQuery,
-        _timeout_ms: u64,
+        window: &WindowRef,
+        query: &ElementQuery,
+        timeout_ms: u64,
     ) -> LokiResult<AXElement> {
-        unimplemented_on_windows("wait_for")
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut delay = Duration::from_millis(50);
+        let max_delay = Duration::from_millis(500);
+
+        loop {
+            if let Ok(elements) = self.find_elements(window, query).await {
+                if let Some(el) = elements.into_iter().next() {
+                    debug!(role = ?query.role, title = ?query.title, "element appeared");
+                    return Ok(el);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(LokiError::Timeout(timeout_ms));
+            }
+            sleep(delay).await;
+            delay = (delay * 2).min(max_delay);
+        }
     }
 
     async fn wait_gone(
         &self,
-        _window: &WindowRef,
-        _query: &ElementQuery,
-        _timeout_ms: u64,
+        window: &WindowRef,
+        query: &ElementQuery,
+        timeout_ms: u64,
     ) -> LokiResult<()> {
-        unimplemented_on_windows("wait_gone")
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut delay = Duration::from_millis(50);
+        let max_delay = Duration::from_millis(500);
+
+        loop {
+            match self.find_elements(window, query).await {
+                Ok(elements) if elements.is_empty() => {
+                    debug!(role = ?query.role, title = ?query.title, "element gone");
+                    return Ok(());
+                }
+                Err(_) => return Ok(()), // element tree not accessible = gone
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(LokiError::Timeout(timeout_ms));
+            }
+            sleep(delay).await;
+            delay = (delay * 2).min(max_delay);
+        }
     }
 
     async fn wait_window(&self, filter: &WindowFilter, timeout_ms: u64) -> LokiResult<WindowInfo> {
