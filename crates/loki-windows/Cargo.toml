@@ -1,0 +1,16 @@
+[package]
+name = "loki-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Windows implementation of Loki desktop automation"
+
+# The whole crate is empty off Windows (see `#![cfg(windows)]` in lib.rs), so
+# every dependency is target-gated and macOS builds never fetch them.
+[target.'cfg(windows)'.dependencies]
+loki-core = { path = "../loki-core" }
+# Full `windows` crate: UI Automation (COM) arrives in a later subtask.
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+async-trait = "0.1"
+tracing = { workspace = true }

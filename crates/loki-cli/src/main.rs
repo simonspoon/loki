@@ -1,7 +1,16 @@
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser, Subcommand};
 use loki_core::{DesktopDriver, ElementQuery, OutputFormat, WindowFilter, WindowRef};
-use loki_macos::MacOSDriver;
+use platform::PlatformDriver;
+
+/// The desktop backend for this target. Each backend exposes the same
+/// `PlatformDriver`, `app::frontmost_pid` and `input::DEFAULT_*` surface.
+mod platform {
+    #[cfg(target_os = "macos")]
+    pub use loki_macos::{app, input, MacOSDriver as PlatformDriver};
+    #[cfg(windows)]
+    pub use loki_windows::{app, input, WindowsDriver as PlatformDriver};
+}
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -204,10 +213,10 @@ enum Command {
         y2: f64,
         /// Number of intermediate move events along the path. Very low counts are
         /// unreliable — a single-jump drag is intermittently ignored; raise, don't lower
-        #[arg(long, default_value_t = loki_macos::input::DEFAULT_DRAG_STEPS)]
+        #[arg(long, default_value_t = platform::input::DEFAULT_DRAG_STEPS)]
         steps: usize,
         /// Pause between mouse events in milliseconds (lets the app re-render mid-drag)
-        #[arg(long, default_value_t = loki_macos::input::DEFAULT_DRAG_DELAY_MS)]
+        #[arg(long, default_value_t = platform::input::DEFAULT_DRAG_DELAY_MS)]
         delay: u64,
         /// Target process ID (activates app before dragging)
         #[arg(long)]
@@ -252,10 +261,10 @@ enum Command {
         delta: String,
         /// Number of wheel events the delta is split across. Raise for apps with
         /// momentum/smooth scrolling that clamp a single large jump
-        #[arg(long, default_value_t = loki_macos::input::DEFAULT_WHEEL_STEPS)]
+        #[arg(long, default_value_t = platform::input::DEFAULT_WHEEL_STEPS)]
         steps: usize,
         /// Pause between wheel events in milliseconds (lets the app re-render)
-        #[arg(long, default_value_t = loki_macos::input::DEFAULT_WHEEL_DELAY_MS)]
+        #[arg(long, default_value_t = platform::input::DEFAULT_WHEEL_DELAY_MS)]
         delay: u64,
         /// Target process ID (activates app before scrolling)
         #[arg(long)]
@@ -424,7 +433,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(e.exit_code() as u8);
         }
     };
-    let driver = MacOSDriver::new();
+    let driver = PlatformDriver::new();
 
     match run(&cli, &driver).await {
         Ok(output) => {
@@ -497,7 +506,7 @@ fn targeting_hint(err: &clap::Error, argv: &[String]) -> Option<String> {
     })
 }
 
-async fn run(cli: &Cli, driver: &MacOSDriver) -> Result<String, loki_core::LokiError> {
+async fn run(cli: &Cli, driver: &PlatformDriver) -> Result<String, loki_core::LokiError> {
     match &cli.command {
         Command::Windows {
             bundle_id,
@@ -1007,7 +1016,7 @@ async fn run(cli: &Cli, driver: &MacOSDriver) -> Result<String, loki_core::LokiE
 /// element not rendered yet, and an out-of-range `--index` (which silently
 /// empties a result set that did match).
 async fn explain_empty_find(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     window: &loki_core::WindowRef,
     query: &ElementQuery,
 ) -> String {
@@ -1194,7 +1203,7 @@ async fn explain_empty_find(
 /// `--bundle-id`/`--pid`, a window that has not opened yet — and the one no
 /// caller can see, an untitled window dropped before any flag was applied
 /// because `--all` was not passed.
-async fn explain_empty_windows(driver: &MacOSDriver, filter: &WindowFilter) -> String {
+async fn explain_empty_windows(driver: &PlatformDriver, filter: &WindowFilter) -> String {
     // The list as it stands, unfiltered and including untitled windows — the
     // denominator every line below is measured against.
     let all = driver
@@ -1437,7 +1446,7 @@ async fn explain_empty_windows(driver: &MacOSDriver, filter: &WindowFilter) -> S
 /// near-miss, and the launch-latency trap that is the usual cause (a freshly
 /// built `.app` can take well over 10s to show its window).
 async fn explain_wait_window_timeout(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     filter: &WindowFilter,
     timeout_ms: u64,
 ) -> loki_core::LokiError {
@@ -1522,7 +1531,7 @@ async fn explain_wait_window_timeout(
 /// frontmost app — `menu`/`menu-state` always need *some* app, unlike the input
 /// commands where "no target" legitimately means "whatever has focus".
 async fn resolve_menu_pid(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     pid: Option<u32>,
     window: Option<u32>,
     bundle_id: Option<&str>,
@@ -1530,7 +1539,7 @@ async fn resolve_menu_pid(
     if let Some(p) = resolve_target_pid(driver, pid, window, bundle_id).await? {
         return Ok(p);
     }
-    Ok(loki_macos::app::frontmost_pid().ok_or_else(|| {
+    Ok(platform::app::frontmost_pid().ok_or_else(|| {
         loki_core::LokiError::AppNotFound(
             "no frontmost app — specify --pid, --bundle-id, or --window".into(),
         )
@@ -1580,7 +1589,7 @@ fn parse_wheel_delta(delta: &str) -> Result<(i32, i32), loki_core::LokiError> {
 /// (named by `--pid` or `--bundle-id`, already resolved to `pid` here) is only
 /// usable when it owns exactly one on-screen window.
 async fn resolve_relative_origin(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     relative: bool,
     pid: Option<i32>,
     window_id: Option<u32>,
@@ -1700,7 +1709,7 @@ fn origin_suffix(origin: Option<(f64, f64)>, points: &[(f64, f64)]) -> String {
 /// --pid, then --window's owner, then --bundle-id.
 /// Returns Some(pid) if any is specified, None otherwise (uses focused app).
 async fn resolve_target_pid(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     pid: Option<u32>,
     window_id: Option<u32>,
     bundle_id: Option<&str>,
@@ -1720,7 +1729,7 @@ async fn resolve_target_pid(
 
 /// Look up a WindowRef by window ID from the system window list.
 async fn find_window_ref(
-    driver: &MacOSDriver,
+    driver: &PlatformDriver,
     window_id: u32,
 ) -> Result<WindowRef, loki_core::LokiError> {
     let filter = WindowFilter {

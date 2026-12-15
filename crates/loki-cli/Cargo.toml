@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 loki-core = { path = "../loki-core" }
-loki-macos = { path = "../loki-macos" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
@@ -23,3 +22,9 @@ serde_json = { workspace = true }
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+loki-macos = { path = "../loki-macos" }
+
+[target.'cfg(windows)'.dependencies]
+loki-windows = { path = "../loki-windows" }
