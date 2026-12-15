@@ -26,6 +26,28 @@ use crate::window;
 
 type El = IUIAutomationElement;
 
+/// Recursion cap for an unbounded (`max_depth: None`) tree walk.
+const MAX_DEPTH: usize = 64;
+
+/// Shared by one whole tree walk: total node count and an optional deadline.
+struct Budget {
+    nodes: std::cell::Cell<usize>,
+    deadline: Option<Instant>,
+}
+
+impl Budget {
+    fn new(deadline: Option<Instant>) -> Self {
+        Self {
+            nodes: std::cell::Cell::new(0),
+            deadline,
+        }
+    }
+
+    fn exhausted(&self) -> bool {
+        self.nodes.get() >= MAX_NODES || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
 /// Safety valve on any one traversal so a pathological tree cannot hang us.
 const MAX_NODES: usize = 20_000;
 
@@ -142,21 +164,28 @@ impl Uia {
         out
     }
 
-    fn walk(&self, el: &El, max_depth: Option<usize>, depth: usize, path: Vec<usize>) -> AXElement {
+    fn walk(
+        &self,
+        el: &El,
+        max_depth: Option<usize>,
+        depth: usize,
+        path: Vec<usize>,
+        budget: &Budget,
+    ) -> AXElement {
+        budget.nodes.set(budget.nodes.get() + 1);
         let mut node = read_element(el, path.clone());
-        if max_depth.is_some_and(|d| depth >= d) {
+        if max_depth.is_some_and(|d| depth >= d) || depth >= MAX_DEPTH || budget.exhausted() {
             return node;
         }
-        node.children = self
-            .children(el)
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let mut p = path.clone();
-                p.push(i);
-                self.walk(c, max_depth, depth + 1, p)
-            })
-            .collect();
+        for (i, c) in self.children(el).iter().enumerate() {
+            if budget.exhausted() {
+                break;
+            }
+            let mut p = path.clone();
+            p.push(i);
+            node.children
+                .push(self.walk(c, max_depth, depth + 1, p, budget));
+        }
         node
     }
 
@@ -293,15 +322,33 @@ fn read_element(el: &El, path: Vec<usize>) -> AXElement {
 // ── Tree / find / click ──
 
 pub async fn get_tree(window_id: u32, max_depth: Option<usize>) -> LokiResult<AXElement> {
+    get_tree_until(window_id, max_depth, None).await
+}
+
+/// Like `get_tree`, but stops descending once `deadline` passes (the partial
+/// tree is returned).
+pub async fn get_tree_until(
+    window_id: u32,
+    max_depth: Option<usize>,
+    deadline: Option<Instant>,
+) -> LokiResult<AXElement> {
     run_blocking(move |u| {
         let root = u.window_element(window_id)?;
-        Ok(u.walk(&root, max_depth, 0, vec![]))
+        Ok(u.walk(&root, max_depth, 0, vec![], &Budget::new(deadline)))
     })
     .await
 }
 
 pub async fn find_elements(window_id: u32, query: &ElementQuery) -> LokiResult<Vec<AXElement>> {
-    let tree = get_tree(window_id, query.max_depth).await?;
+    find_elements_until(window_id, query, None).await
+}
+
+pub async fn find_elements_until(
+    window_id: u32,
+    query: &ElementQuery,
+    deadline: Option<Instant>,
+) -> LokiResult<Vec<AXElement>> {
+    let tree = get_tree_until(window_id, query.max_depth, deadline).await?;
     Ok(search_tree(&tree, query))
 }
 
@@ -366,7 +413,7 @@ pub async fn click_element(window_id: u32, query: &ElementQuery) -> LokiResult<A
     let query = query.clone();
     run_blocking(move |u| {
         let root = u.window_element(window_id)?;
-        let tree = u.walk(&root, query.max_depth, 0, vec![]);
+        let tree = u.walk(&root, query.max_depth, 0, vec![], &Budget::new(None));
         let matches = search_tree(&tree, &query);
         let target = match pick_click_target(&matches) {
             ClickTarget::One(el) => el.clone(),

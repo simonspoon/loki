@@ -6,9 +6,6 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
-use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     IsIconic, IsWindowVisible,
@@ -24,12 +21,6 @@ pub fn hwnd(id: u32) -> HWND {
 
 /// Fetch all top-level windows.
 pub fn list_all_windows() -> Vec<WindowInfo> {
-    // Without DPI awareness Windows hands back scaled (virtualized) rects.
-    static DPI: std::sync::Once = std::sync::Once::new();
-    DPI.call_once(|| unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    });
-
     let mut handles: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(
@@ -101,7 +92,7 @@ fn window_info(h: HWND) -> Option<WindowInfo> {
 
 /// Visible frame in screen pixels: the DWM extended bounds (no invisible
 /// resize border), falling back to GetWindowRect.
-fn frame_of(h: HWND) -> Option<ElementFrame> {
+pub fn frame_of(h: HWND) -> Option<ElementFrame> {
     unsafe {
         let mut r = RECT::default();
         let dwm = DwmGetWindowAttribute(

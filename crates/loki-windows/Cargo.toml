@@ -10,7 +10,6 @@ description = "Windows implementation of Loki desktop automation"
 # every dependency is target-gated and macOS builds never fetch them.
 [target.'cfg(windows)'.dependencies]
 loki-core = { path = "../loki-core" }
-# Full `windows` crate: UI Automation (COM) arrives in a later subtask.
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

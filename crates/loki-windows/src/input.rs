@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use loki_core::{LokiError, LokiResult};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -21,7 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, SetCursorPos, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetCursorPos,
+    SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
 
 use crate::window;
@@ -104,32 +106,58 @@ fn move_cursor(x: f64, y: f64) -> LokiResult<()> {
         .map_err(|e| LokiError::InputError(format!("SetCursorPos failed: {e}")))
 }
 
-/// Bring the first top-level window of `pid` to the foreground (restoring it
-/// if minimized). A raw mouse event does not activate its target.
+/// Bring the best top-level window of `pid` to the foreground (restoring it if
+/// minimized). A raw mouse event does not activate its target. Prefers a
+/// visible, titled window over hidden/cloaked/tool ones.
 pub fn activate_app(pid: u32) -> LokiResult<()> {
-    let win = window::list_all_windows()
+    let wins: Vec<_> = window::list_all_windows()
         .into_iter()
-        .find(|w| w.pid == pid)
+        .filter(|w| w.pid == pid)
+        .collect();
+    let win = wins
+        .iter()
+        .find(|w| w.is_on_screen && !w.title.is_empty())
+        .or_else(|| wins.iter().find(|w| w.is_on_screen))
+        .or_else(|| wins.iter().find(|w| !w.title.is_empty()))
+        .or(wins.first())
         .ok_or_else(|| LokiError::InputError(format!("no window found for pid {pid}")))?;
     let h = window::hwnd(win.window_id);
+    let in_app = || unsafe {
+        let fg = GetForegroundWindow();
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        fg == h || fg_pid == pid
+    };
     unsafe {
-        if GetForegroundWindow() == h {
+        if in_app() {
             return Ok(());
         }
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
         }
-        if !SetForegroundWindow(h).as_bool() {
-            // Foreground lock: a synthetic Alt tap lets the call through.
-            let _ = send(&[
-                key(VK_MENU, KEYBD_EVENT_FLAGS(0)),
-                key(VK_MENU, KEYEVENTF_KEYUP),
-            ]);
+        let _ = SetForegroundWindow(h);
+        if !in_app() {
+            // Foreground lock: borrow the foreground thread's input state.
+            let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let me = GetCurrentThreadId();
+            let attached = fg_thread != 0
+                && fg_thread != me
+                && AttachThreadInput(me, fg_thread, true).as_bool();
+            let _ = BringWindowToTop(h);
             let _ = SetForegroundWindow(h);
+            if attached {
+                let _ = AttachThreadInput(me, fg_thread, false);
+            }
         }
     }
     thread::sleep(Duration::from_millis(100));
-    Ok(())
+    if in_app() {
+        Ok(())
+    } else {
+        Err(LokiError::InputError(format!(
+            "could not bring a window of pid {pid} to the foreground"
+        )))
+    }
 }
 
 pub fn click_at(x: f64, y: f64) -> LokiResult<()> {
@@ -184,11 +212,16 @@ pub fn drag_from_to(
     thread::sleep(delay);
     send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)])?;
     thread::sleep(delay);
-    for (x, y) in drag_path(x1, y1, x2, y2, steps) {
-        move_cursor(x, y)?;
-        thread::sleep(delay);
-    }
-    send(&[mouse(MOUSEEVENTF_LEFTUP, 0)])
+    // Always release the button, even if a move failed.
+    let moved = drag_path(x1, y1, x2, y2, steps)
+        .into_iter()
+        .try_for_each(|(x, y)| {
+            move_cursor(x, y)?;
+            thread::sleep(delay);
+            Ok(())
+        });
+    let up = send(&[mouse(MOUSEEVENTF_LEFTUP, 0)]);
+    moved.and(up)
 }
 
 fn scroll_increments(delta: i32, steps: usize) -> Vec<i32> {
@@ -228,17 +261,24 @@ pub fn scroll_at(x: f64, y: f64, dx: i32, dy: i32, steps: usize, delay_ms: u64) 
     Ok(())
 }
 
-/// Type text as UTF-16 code units with `KEYEVENTF_UNICODE`; `\n` presses Enter.
+/// Type text as UTF-16 code units with `KEYEVENTF_UNICODE`; `\r\n`, `\n` and a
+/// lone `\r` each press Enter once and `\t` presses Tab.
 pub fn type_text(text: &str, _pid: Option<i32>) -> LokiResult<()> {
-    for ch in text.chars() {
-        if ch == '\n' || ch == '\r' {
-            if ch == '\r' && text.contains("\r\n") {
-                continue;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let vk = match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                Some(VK_RETURN)
             }
-            send(&[
-                key(VK_RETURN, KEYBD_EVENT_FLAGS(0)),
-                key(VK_RETURN, KEYEVENTF_KEYUP),
-            ])?;
+            '\n' => Some(VK_RETURN),
+            '\t' => Some(VK_TAB),
+            _ => None,
+        };
+        if let Some(vk) = vk {
+            send(&[key(vk, KEYBD_EVENT_FLAGS(0)), key(vk, KEYEVENTF_KEYUP)])?;
             continue;
         }
         let mut buf = [0u16; 2];
@@ -272,7 +312,12 @@ fn key_flags(vk: VIRTUAL_KEY, up: bool) -> KEYBD_EVENT_FLAGS {
 }
 
 pub fn send_key_combo(combo: &str, _pid: Option<i32>) -> LokiResult<()> {
-    let (vk, modifiers) = parse_combo(combo)?;
+    let (vk, mut modifiers) = parse_combo(combo)?;
+    // A bare shifted character (`?`, `A`) needs Shift held.
+    if vk.0 & SHIFT_NEEDED != 0 && !modifiers.contains(&VK_SHIFT) {
+        modifiers.push(VK_SHIFT);
+    }
+    let vk = VIRTUAL_KEY(vk.0 & 0xff);
     let mut inputs = Vec::new();
     for &m in &modifiers {
         inputs.push(key(m, key_flags(m, false)));
@@ -313,6 +358,9 @@ fn parse_combo(combo: &str) -> LokiResult<(VIRTUAL_KEY, Vec<VIRTUAL_KEY>)> {
     Ok((resolve_key(&name)?, modifiers))
 }
 
+/// Flag bit on a resolved character key: it needs Shift (VkKeyScanW bit 8).
+const SHIFT_NEEDED: u16 = 0x100;
+
 fn resolve_key(name: &str) -> LokiResult<VIRTUAL_KEY> {
     let named = match name {
         "return" | "enter" => Some(VK_RETURN),
@@ -344,7 +392,8 @@ fn resolve_key(name: &str) -> LokiResult<VIRTUAL_KEY> {
     if let (Some(c), None) = (chars.next(), chars.next()) {
         let scan = unsafe { VkKeyScanW(c as u16) };
         if scan != -1 {
-            return Ok(VIRTUAL_KEY((scan & 0xff) as u16));
+            let shift = if scan & 0x100 != 0 { SHIFT_NEEDED } else { 0 };
+            return Ok(VIRTUAL_KEY((scan & 0xff) as u16 | shift));
         }
     }
     Err(LokiError::InputError(format!("unknown key: {name}")))

@@ -39,8 +39,25 @@ pub fn capture_window(window_id: u32) -> LokiResult<Vec<u8>> {
         let mut r = RECT::default();
         GetWindowRect(h, &mut r).map_err(|e| fail(format!("GetWindowRect failed: {e}")))?;
         let (w, ht) = (r.right - r.left, r.bottom - r.top);
+        // Crop away the invisible resize border so the PNG matches the frame
+        // `windows` reports (DWM extended frame bounds).
+        let crop = window::frame_of(h)
+            .map(|f| {
+                let cx = (f.x as i32 - r.left).clamp(0, w);
+                let cy = (f.y as i32 - r.top).clamp(0, ht);
+                (
+                    cx,
+                    cy,
+                    (f.width as i32).min(w - cx),
+                    (f.height as i32).min(ht - cy),
+                )
+            })
+            .unwrap_or((0, 0, w, ht));
         let src = GetWindowDC(Some(h));
-        let result = capture(src, w, ht, |mem| {
+        if src.is_invalid() {
+            return Err(fail(format!("GetWindowDC failed for window {window_id}")));
+        }
+        let result = capture(src, w, ht, crop, |mem| {
             if PrintWindow(h, mem, PW_RENDERFULLCONTENT).as_bool() {
                 Ok(())
             } else {
@@ -61,7 +78,10 @@ pub fn capture_screen() -> LokiResult<Vec<u8>> {
         let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         let src = GetDC(None);
-        let result = capture(src, w, h, |mem| {
+        if src.is_invalid() {
+            return Err(fail("GetDC failed for the screen"));
+        }
+        let result = capture(src, w, h, (0, 0, w, h), |mem| {
             BitBlt(mem, 0, 0, w, h, Some(src), x, y, SRCCOPY | CAPTUREBLT)
                 .map_err(|e| fail(format!("BitBlt failed: {e}")))
         });
@@ -70,21 +90,36 @@ pub fn capture_screen() -> LokiResult<Vec<u8>> {
     }
 }
 
-/// Run `paint` against a memory DC of `w`x`h`, then read the pixels out as PNG.
+/// Run `paint` against a memory DC of `w`x`h`, then read the `crop`
+/// (x, y, w, h) rectangle of the pixels out as PNG.
 unsafe fn capture(
     src: HDC,
     w: i32,
     h: i32,
+    crop: (i32, i32, i32, i32),
     paint: impl FnOnce(HDC) -> LokiResult<()>,
 ) -> LokiResult<Vec<u8>> {
     unsafe {
         if w <= 0 || h <= 0 {
             return Err(fail(format!("empty capture area {w}x{h}")));
         }
+        let (cx, cy, cw, ch) = crop;
+        if cw <= 0 || ch <= 0 {
+            return Err(fail(format!("empty crop area {cw}x{ch}")));
+        }
         let mem = CreateCompatibleDC(Some(src));
+        if mem.is_invalid() {
+            return Err(fail("CreateCompatibleDC failed"));
+        }
         let bmp = CreateCompatibleBitmap(src, w, h);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem);
+            return Err(fail(format!("CreateCompatibleBitmap failed for {w}x{h}")));
+        }
         let old = SelectObject(mem, bmp.into());
         let painted = paint(mem);
+        // GetDIBits needs the bitmap deselected from any DC.
+        SelectObject(mem, old);
 
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -109,7 +144,6 @@ unsafe fn capture(
             DIB_RGB_COLORS,
         );
 
-        SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
 
@@ -118,13 +152,16 @@ unsafe fn capture(
             return Err(fail("GetDIBits returned no scanlines"));
         }
         // BGRA -> RGB (GDI leaves alpha undefined).
-        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-        for p in px.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+        let mut rgb = Vec::with_capacity((cw as usize) * (ch as usize) * 3);
+        for row in cy..cy + ch {
+            let start = ((row * w + cx) as usize) * 4;
+            for p in px[start..start + (cw as usize) * 4].as_chunks::<4>().0 {
+                rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
         }
         let mut png = Vec::new();
         PngEncoder::new(&mut png)
-            .write_image(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8)
+            .write_image(&rgb, cw as u32, ch as u32, ExtendedColorType::Rgb8)
             .map_err(|e| fail(format!("PNG encoding failed: {e}")))?;
         Ok(png)
     }

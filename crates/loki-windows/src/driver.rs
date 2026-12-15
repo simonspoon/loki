@@ -4,16 +4,31 @@ use loki_core::query::{ElementQuery, WindowFilter};
 use loki_core::{DesktopDriver, LokiError, LokiResult};
 use tokio::time::{sleep, Duration, Instant};
 use tracing::debug;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 
 use crate::app::{self, Target};
 use crate::{input, screenshot, uia, window};
 
 /// Windows desktop driver.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WindowsDriver;
+
+impl Default for WindowsDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl WindowsDriver {
     pub fn new() -> Self {
+        // Without DPI awareness Windows hands back scaled (virtualized) rects,
+        // cursor coordinates and captures, so every command needs this.
+        static DPI: std::sync::Once = std::sync::Once::new();
+        DPI.call_once(|| unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        });
         Self
     }
 }
@@ -183,7 +198,9 @@ impl DesktopDriver for WindowsDriver {
         let max_delay = Duration::from_millis(500);
 
         loop {
-            if let Ok(elements) = self.find_elements(window, query).await {
+            if let Ok(elements) =
+                uia::find_elements_until(window.window_id, query, Some(deadline.into_std())).await
+            {
                 if let Some(el) = elements.into_iter().next() {
                     debug!(role = ?query.role, title = ?query.title, "element appeared");
                     return Ok(el);
@@ -208,7 +225,8 @@ impl DesktopDriver for WindowsDriver {
         let max_delay = Duration::from_millis(500);
 
         loop {
-            match self.find_elements(window, query).await {
+            match uia::find_elements_until(window.window_id, query, Some(deadline.into_std())).await
+            {
                 Ok(elements) if elements.is_empty() => {
                     debug!(role = ?query.role, title = ?query.title, "element gone");
                     return Ok(());
