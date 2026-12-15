@@ -127,7 +127,7 @@ Default timeout is 5000ms, override with `--timeout` or `LOKI_TIMEOUT`.
 
 ## Windows support
 
-Windows 10+ is supported through the `loki-windows` backend (Win32, UI Automation, SendInput, GDI). There are no Windows release artifacts or installer yet; build from source on a Mac with [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+Windows 10+ is supported through the `loki-windows` backend (Win32, UI Automation, SendInput, GDI). Download `loki-windows-amd64.zip` from the [latest release](https://github.com/simonspoon/loki/releases/latest), extract it, and put `loki.exe` on your `PATH`. There is no installer. To build from source on a Mac instead, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```
 cargo xwin build -p loki-cli --target x86_64-pc-windows-msvc

@@ -19,6 +19,17 @@ jobs:
       - run: cargo test --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # loki-macos only builds on macOS, so Windows names the buildable crates.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p loki-core -p loki-windows -p loki-cli --all-targets
+      - run: cargo test -p loki-core -p loki-windows -p loki-cli --all-targets
+      - run: cargo clippy -p loki-core -p loki-windows -p loki-cli --all-targets -- -D warnings
+
   fmt:
     runs-on: ubuntu-latest
     steps:

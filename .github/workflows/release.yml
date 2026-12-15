@@ -15,23 +15,45 @@ jobs:
             name: loki-darwin-amd64
           - target: aarch64-apple-darwin
             name: loki-darwin-arm64
+          - target: x86_64-pc-windows-msvc
+            name: loki-windows-amd64
+            os: windows-latest
 
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-targets
+      - if: runner.os != 'Windows'
+        run: cargo test --workspace --all-targets
+      - if: runner.os == 'Windows'
+        run: cargo test -p loki-core -p loki-windows -p loki-cli --all-targets
       - name: Build
+        if: runner.os != 'Windows'
         run: cargo build --release --target ${{ matrix.target }}
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --target ${{ matrix.target }} -p loki-cli
       - name: Rename binary
+        if: runner.os != 'Windows'
         run: cp target/${{ matrix.target }}/release/loki ${{ matrix.name }}
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path target/${{ matrix.target }}/release/loki.exe -DestinationPath ${{ matrix.name }}.zip
       - name: Upload to release
+        if: runner.os != 'Windows'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.name }}
+          generate_release_notes: true
+      - name: Upload to release (Windows)
+        if: runner.os == 'Windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.name }}.zip
           generate_release_notes: true
 
   update-tap:
