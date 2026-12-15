@@ -8,6 +8,8 @@ use crate::query::{ElementQuery, WindowFilter};
 ///
 /// Phase 1 implementations: `list_windows`, `find_window`,
 /// `has_accessibility_permission`, `request_accessibility_permission`.
+// async_trait expands to `#[must_use]` on a boxed Future; clippy 1.99 flags that as double.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait DesktopDriver: Send + Sync {
     // ── Window discovery ──
